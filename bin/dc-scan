@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Снимает снапшот диска: один полный обход, дальше все вопросы — к файлу.
+set -euo pipefail
+
+DC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck disable=SC1091
+source "$DC/config"
+
+ts="$(date +%Y%m%d-%H%M%S)"
+out="$DC/snapshots/$ts.tsv"
+meta="$DC/snapshots/$ts.meta"
+tmp="$out.part"
+
+# Щадящий режим: background QoS уводит процесс в самый низкий класс
+# планировщика и throttlит его I/O, так что интерактивная работа не страдает.
+runner=()
+if [ "${NICE:-1}" = "1" ] && [ -x /usr/sbin/taskpolicy ]; then
+  runner=(/usr/sbin/taskpolicy -b nice -n 19)
+fi
+
+: > "$tmp"
+errlog="$DC/logs/scan-errors.log"
+: > "$errlog"
+started="$(date +%s)"
+IFS=':' read -r -a roots <<< "$ROOTS"
+for root in "${roots[@]}"; do
+  [ -d "$root" ] || { echo "skip (нет такого пути): $root" >&2; continue; }
+  echo "scan: $root" >&2
+  # -x не пересекает точки монтирования, -k — килобайты, -a — считать и файлы,
+  # а не только папки (иначе одиночный крупный файл невидим).
+  # Глубину НЕ ограничиваем: в BSD du флаги -a и -d взаимоисключающие. Объём
+  # вывода вместо этого режет фильтр по размеру — он же и нужен по смыслу.
+  # stderr идёт в лог, а не в /dev/null: молчаливое проглатывание ошибок уже
+  # один раз дало пустой снапшот, который выглядел как успешный.
+  "${runner[@]}" du -x -k -a "$root" 2>>"$errlog" \
+    | awk -v min="$(( SNAP_MIN_MB * 1024 ))" '$1 >= min' >> "$tmp" || true
+done
+elapsed=$(( $(date +%s) - started ))
+
+# Дописываем mtime. Пути уже известны, это чистые lstat без повторного обхода.
+if [ ! -s "$tmp" ]; then
+  echo "ОШИБКА: du ничего не вернул. Первые строки $errlog:" >&2
+  head -5 "$errlog" >&2
+  rm -f "$tmp"
+  exit 1
+fi
+
+/usr/bin/python3 "$DC/bin/_enrich.py" < "$tmp" > "$out"
+rm -f "$tmp"
+
+{
+  echo "created=$ts"
+  echo "roots=$ROOTS"
+  echo "snap_min_mb=$SNAP_MIN_MB"
+  echo "scan_seconds=$elapsed"
+  echo "rows=$(wc -l < "$out" | tr -d ' ')"
+  echo "df_avail=$(df -h /System/Volumes/Data | awk 'NR==2{print $4}')"
+  echo "df_used=$(df -h /System/Volumes/Data | awk 'NR==2{print $3}')"
+} > "$meta"
+
+ln -sf "$ts.tsv" "$DC/snapshots/latest.tsv"
+ln -sf "$ts.meta" "$DC/snapshots/latest.meta"
+
+echo "снапшот: $out  (${elapsed}s, $(wc -l < "$out" | tr -d ' ') строк)" >&2

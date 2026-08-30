@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Единая точка входа.
+set -euo pipefail
+DC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PY=/usr/bin/python3
+
+cmd="${1:-help}"
+[ $# -gt 0 ] && shift || true
+
+case "$cmd" in
+  scan)   exec "$DC/bin/dc-scan" "$@" ;;
+  report) exec "$PY" "$DC/bin/dc-report.py" "$@" ;;
+  ls)     exec "$PY" "$DC/bin/dc-ls.py" "$@" ;;
+  apply)  exec "$PY" "$DC/bin/dc-apply.py" "$@" ;;
+  du)     # свежий пересчёт одной папки, мимо снапшота
+          exec /usr/sbin/taskpolicy -b nice -n 19 du -x -h -d "${2:-1}" "${1:?нужен путь}" ;;
+  *)
+    cat <<'EOF'
+diskclean — разбор занятого места без GUI.
+
+  dc scan                        снять снапшот (один полный обход диска)
+  dc report [--plan auto]        разобрать снапшот по правилам, выдать кандидатов
+  dc ls <путь> [--depth 2]       что внутри пути — мгновенно, по снапшоту
+  dc du <путь> [глубина]         свежий пересчёт одной папки, мимо снапшота
+  dc apply <план>                dry-run плана
+  dc apply <план> --yes          удалить помеченное y
+
+Полезные фильтры report:
+  --min-mb 500                   поднять порог
+  --safety regen,cache           только безопасное
+  --path ~/Library               только внутри пути
+  --top 100                      длиннее список
+
+Настройки — в config, правила классификации — в rules.conf.
+EOF
+    ;;
+esac
